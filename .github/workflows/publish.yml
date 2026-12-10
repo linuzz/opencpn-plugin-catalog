@@ -1,0 +1,102 @@
+name: Publicar o catálogo
+
+# O catálogo é refeito do zero a cada execução, com os tarballs da release
+# `latest` e das pré-releases `pr-<N>` de PRs abertos de cada repo em
+# sources.txt. O grupo de concorrência deixa um escritor por vez; se o GitHub
+# cancelar uma execução pendente, a seguinte inclui tudo. Se algo falhar,
+# o catálogo anterior fica.
+on:
+  # Enviado pelo CI de cada repo de plugin depois da sua release.
+  repository_dispatch:
+    types: [plugin-released]
+  # Reserva: pega o que um dispatch perdido deixou para trás.
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Catálogo de plugins
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Origem do disparo
+        env:
+          EVENT: ${{ github.event_name }}
+          FROM_REPO: ${{ github.event.client_payload.repository }}
+          FROM_RUN: ${{ github.event.client_payload.run_url }}
+        run: |
+          echo "Disparo: ${EVENT} ${FROM_REPO:-} ${FROM_RUN:-}"
+
+      - name: Montar o catálogo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: "1"
+          GH_NO_UPDATE_NOTIFIER: "1"
+        run: |
+          set -euo pipefail
+          # Baixa os tarballs de uma release. Release ausente ou sem tarball
+          # só avisa: o repo fica fora do catálogo e os outros seguem.
+          # Qualquer outro erro (API, rede) derruba o job.
+          download() {
+            local tag="$1" dir="$2" err
+            err="$(mktemp)"
+            mkdir -p "${dir}"
+            if ! gh release download "${tag}" --repo "${repo}" --pattern "${prefix}-*.tar.gz" --dir "${dir}" 2>"${err}"; then
+              if grep -qiE "release not found|no assets match" "${err}"; then
+                echo "::warning::${repo} ${tag}: $(tr '\n' ' ' <"${err}")"
+              else
+                cat "${err}" >&2
+                return 1
+              fi
+            fi
+          }
+          args=()
+          while read -r repo prefix; do
+            case "${repo}" in ''|'#'*) continue ;; esac
+            echo "::group::${repo}"
+            # Falha da API derruba o job: uma lista vazia por engano tiraria
+            # do catálogo todos os builds de PR.
+            open_prs="$(gh pr list --repo "${repo}" --state open --limit 500 --json number --jq '.[].number' | paste -sd, -)"
+            echo "PRs abertos: ${open_prs:-nenhum}"
+            base="tarballs/${repo#*/}"
+            download latest "${base}/latest"
+            tags="$(gh release list --repo "${repo}" --limit 500 --json tagName --jq '.[].tagName | select(test("^pr-[0-9]+$"))')"
+            for tag in ${tags}; do
+              if grep -qxF "${tag#pr-}" <<<"${open_prs//,/$'\n'}"; then
+                download "${tag}" "${base}/${tag}"
+              else
+                echo "Ignorando ${tag}: o PR não está aberto."
+              fi
+            done
+            mapfile -t files < <(find "${base}" -type f -name "${prefix}-*.tar.gz" | sort)
+            args+=(--source "${repo}=${prefix}" --open-prs "${open_prs}" "${files[@]}")
+            echo "::endgroup::"
+          done < sources.txt
+          python3 -I ci/make_catalog.py --output ocpn-plugins.xml "${args[@]}"
+          python3 -I -c "import xml.etree.ElementTree as ET; ET.fromstring(open('ocpn-plugins.xml', 'rb').read().decode('utf-8'))"
+
+      - name: Publicar o catálogo
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_PROMPT_DISABLED: "1"
+          GH_NO_UPDATE_NOTIFIER: "1"
+        run: |
+          set -euo pipefail
+          repo="${GITHUB_REPOSITORY}"
+          if ! gh release view catalog --repo "${repo}" >/dev/null 2>&1; then
+            gh release create catalog --repo "${repo}" --latest=false \
+              --target "${{ github.event.repository.default_branch }}" \
+              --title "Catálogo de plugins do OpenCPN" \
+              --notes "ocpn-plugins.xml com os builds do main e dos PRs abertos de cada plugin em sources.txt. No OpenCPN: Plugins → Atualizar catálogo → Avançado → Personalizado, com https://github.com/${repo}/releases/download/catalog/ocpn-plugins.xml"
+          fi
+          gh release upload catalog ocpn-plugins.xml --repo "${repo}" --clobber

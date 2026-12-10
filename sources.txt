@@ -1,0 +1,5 @@
+# Repos de plugin no catálogo: um por linha, "dono/repo prefixo-do-tarball".
+# O prefixo é o início do nome de cada tarball: <prefixo>-<versão>..._<alvo>.tar.gz
+linuzz/rullercompass_pi navtools_pi
+linuzz/lop_pi lop_pi
+linuzz/logshare_pi logshare_pi

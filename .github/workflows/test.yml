@@ -1,0 +1,25 @@
+name: Testes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: make_catalog
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compilar
+        run: python3 -I -m py_compile ci/make_catalog.py tests/test_make_catalog.py
+
+      - name: Testes
+        run: python3 -I tests/test_make_catalog.py
